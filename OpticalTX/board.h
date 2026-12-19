@@ -12,7 +12,39 @@
 #error "Select Uno R3, 16 MHz"
 #endif
 
+#define MAX_BYTES 128
+#define FRAME_MARKER 0xAAA6
+#define BYTE_MARKER 0xAAAC
+#define PREAMBLE_BITS 48
+#define WORD_BITS 8
+#define MARKER_BITS 16
+
+// Timer1 работает на частоте 2 МГц. Один бит длится в среднем 333,33 мкс.
+#define BIT_RATE 3000UL
+#define BIT_TICKS (F_CPU / 8 / BIT_RATE)
+#define SAMPLE_TICKS (BIT_TICKS / 2)
+
+static volatile uint32_t ticks;
+
+ISR(TIMER0_COMPA_vect) {
+    ticks++;
+}
+
+static inline uint32_t time_ms(void) {
+    uint32_t t;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        t = ticks;
+    }
+    return t;
+}
+
 static void init_board(void) {
+    // Timer0 для миллисекунд, Timer1 для модуляции или выборки АЦП.
+    TCCR0A = (1 << WGM01);
+    OCR0A = 249;
+    TIMSK0 = (1 << OCIE0A);
+    TCCR0B = (1 << CS01) | (1 << CS00);
+
     // UART 115200, 8 бит, один стоп-бит, без контроля чётности.
     UCSR0A = (1 << U2X0);
     UBRR0 = 16;
@@ -27,5 +59,21 @@ static void uart_print(const char *s) {
         }
         UDR0 = *s++;
     }
+}
+
+// Постоянные строки оставляем во Flash.
+static void print_flash(const char *p) {
+    char c;
+    while ((c = pgm_read_byte(p++))) {
+        while (!(UCSR0A & (1 << UDRE0))) {
+        }
+        UDR0 = c;
+    }
+}
+#define PRINT(s) print_flash(PSTR(s))
+
+static inline void number(uint32_t n) {
+    char buf[11];
+    uart_print(ultoa(n, buf, 10));
 }
 #endif
