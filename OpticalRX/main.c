@@ -149,6 +149,9 @@ static int read_byte(bool first) {
         next_sample();
         if (overflow || (first && (UCSR0A & (1 << RXC0))))
             return -1;
+        // Пока ждём кадр, обновляем LCD по одному байту при пустой очереди АЦП.
+        if (first && !best.contrast && head == tail)
+            lcd_tick(time_ms());
         Signal current = measure_marker(first);
         if (current.contrast > best.contrast)
             best = current;
