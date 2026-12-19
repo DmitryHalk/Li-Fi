@@ -8,18 +8,22 @@ _Static_assert(sizeof(INITIAL_TEXT) > 1 && sizeof(INITIAL_TEXT) <= MAX_BYTES + 1
 
 #define LASER PB0  // D8 — вход ключа, HIGH включает излучатель
 // Буфер кадра изменяется только при остановленном Timer1.
-static uint16_t words[MAX_BYTES + 1];
+static uint16_t words[MAX_BYTES + 3];
 static volatile uint8_t word_count;
 static volatile bool sending;
 static volatile uint8_t warmup, index_word, bit_no;
 
 static void prepare(const char *message, uint8_t len) {
+    uint16_t crc = crc16_update(0xffff, len);
     words[0] = encode_byte(len);
     for (uint8_t i = 0; i < len; i++) {
         uint8_t b = message[i];
         words[i + 1] = encode_byte(b);
+        crc = crc16_update(crc, b);
     }
-    word_count = len + 1;
+    words[len + 1] = encode_byte(crc >> 8);
+    words[len + 2] = encode_byte(crc & 255);
+    word_count = len + 3;
 }
 
 static void stop_output(void) {

@@ -1,8 +1,8 @@
 FLAGS = -mmcu=atmega328p -DF_CPU=16000000UL -std=gnu11 -Os -Wall -Wextra
 all: check-headers tx.hex rx.hex
-tx.elf: OpticalTX/hamming.h OpticalTX/main.c OpticalTX/board.h
+tx.elf: OpticalTX/crc.h OpticalTX/hamming.h OpticalTX/main.c OpticalTX/board.h
 	avr-gcc $(FLAGS) OpticalTX/main.c -o $@
-rx.elf: OpticalRX/hamming.h OpticalRX/main.c OpticalRX/board.h
+rx.elf: OpticalRX/crc.h OpticalRX/hamming.h OpticalRX/main.c OpticalRX/board.h
 	avr-gcc $(FLAGS) OpticalRX/main.c -o $@
 %.hex: %.elf
 	avr-objcopy -O ihex -R .eeprom $< $@
@@ -11,6 +11,7 @@ rx.elf: OpticalRX/hamming.h OpticalRX/main.c OpticalRX/board.h
 .PHONY: all clean check-headers
 check-headers:
 	cmp OpticalTX/board.h OpticalRX/board.h
+	cmp OpticalTX/crc.h OpticalRX/crc.h
 
 clean:
 	$(RM) tx.hex rx.hex tx.elf rx.elf

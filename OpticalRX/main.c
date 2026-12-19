@@ -5,7 +5,7 @@
 static char payload[MAX_BYTES + 1];
 static int corrected;
 static const char *failure;
-static uint8_t byte_index; // 0 — длина, далее данные кадра
+static uint8_t byte_index; // 0 — длина, далее данные кадра и CRC
 
 // Таймер запускает АЦП. Обработчик АЦП кладёт результат в кольцевой буфер.
 static volatile uint16_t samples[64];
@@ -182,15 +182,26 @@ static bool receive(int field) {
     int len = field;
     if (len < 1 || len > MAX_BYTES)
         return false;
+    uint16_t crc = crc16_update(0xffff, field);
     for (int i = 0; i < len; i++) {
         byte_index++;
         int b = read_byte(false);
         if (b < 0)
             return false;
         payload[i] = b;
+        crc = crc16_update(crc, b);
     }
     payload[len] = 0;
-    return true;
+    byte_index++;
+    int high = read_byte(false);
+    if (high < 0)
+        return false;
+    byte_index++;
+    int low = read_byte(false);
+    if (low < 0)
+        return false;
+    failure = "crc";
+    return (((uint16_t)high << 8) | low) == crc;
 }
 
 static void stats(void) {

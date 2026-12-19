@@ -72,6 +72,8 @@ static void print_flash(const char *p) {
 }
 #define PRINT(s) print_flash(PSTR(s))
 
+#include "crc.h"
+
 static inline void number(uint32_t n) {
     char buf[11];
     uart_print(ultoa(n, buf, 10));
