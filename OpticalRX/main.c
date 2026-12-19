@@ -1,5 +1,6 @@
 #include "board.h"
 #include "hamming.h"
+#include "lcd.h"
 #include <string.h>
 
 static char payload[MAX_BYTES + 1];
@@ -212,10 +213,13 @@ static void stats(void) {
     PRINT("\r\n");
 }
 
+static char text[MAX_BYTES + 1];
 
 int main(void) {
     init_board();
     PRINT("RX A0 | 3000 bit/s | R=reset ?=stats\r\n");
+    if (!lcd_init())
+        PRINT("UART only\r\n");
     reset_rx();
     while (1) {
         if (UCSR0A & (1 << RXC0)) {
@@ -227,7 +231,7 @@ int main(void) {
                 stats();
         }
 
-        // После печати начинаем с новых отсчётов.
+        // После печати и обновления дисплея начинаем с новых отсчётов.
         ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
             tail = head;
             overflow = 0;
@@ -244,6 +248,10 @@ int main(void) {
             uart_print(payload);
             PRINT(" corrected=");
             number(corrected);
+            if (strcmp(text, payload)) {
+                strcpy(text, payload);
+                lcd_show(text);
+            }
         } else if (overflow) {
             PRINT("OVERRUN");
         } else {
