@@ -138,6 +138,8 @@ static Signal measure_marker(bool first) {
 
 // В начале кадра ищем метку постоянно. Внутри кадра проверяем
 // 6 отсчётов рядом с ожидаемым концом 16-битной метки.
+static bool timed_out;
+static bool waiting_expired(void);
 static int read_byte(bool first) {
     if (!first) {
         for (uint8_t i = 0; i < 2 * MARKER_BITS - 3; i++)
@@ -152,6 +154,10 @@ static int read_byte(bool first) {
         // Пока ждём кадр, обновляем LCD по одному байту при пустой очереди АЦП.
         if (first && !best.contrast && head == tail)
             lcd_tick(time_ms());
+        if (first && !i && waiting_expired()) {
+            timed_out = true;
+            return -1;
+        }
         Signal current = measure_marker(first);
         if (current.contrast > best.contrast)
             best = current;
@@ -183,7 +189,9 @@ static int read_byte(bool first) {
 }
 
 static bool receive(int field) {
-    int len = field;
+    int len = field > MAX_BYTES ? field - 128 : field;
+    if (field > 129 + CHUNK || field == 129)
+        return false;
     if (len < 1 || len > MAX_BYTES)
         return false;
     uint16_t crc = crc16_update(0xffff, field);
@@ -216,7 +224,56 @@ static void stats(void) {
     PRINT("\r\n");
 }
 
-static char text[MAX_BYTES + 1];
+// Буфер общий для двух режимов. ЖК-дисплей читает его до следующего сообщения.
+static char text[STREAM_MAX + 1];
+static uint16_t total;
+static uint8_t expected, session;
+static bool assembling;
+static uint32_t deadline;
+
+static bool waiting_expired(void) {
+    return assembling && (int32_t)(time_ms() - deadline) >= 0;
+}
+
+static void incomplete(void) {
+    assembling = false;
+    text[0] = 0;
+    PRINT("\r\nINCOMPLETE\r\n");
+    lcd_show("Incomplete");
+}
+
+static void accept_block(uint8_t n) {
+    uint8_t tag = payload[0];
+    uint8_t seq = tag & 31;
+    uint8_t id = (tag >> 5) & 3;
+    if (!seq) {
+        if (assembling)
+            incomplete();
+        assembling = true;
+        session = id;
+        expected = 0;
+        total = 0;
+        lcd_show("Receiving...");
+        PRINT("STREAM: ");
+    }
+    if (!assembling || seq != expected || id != session || total + n > STREAM_MAX) {
+        incomplete();
+        return;
+    }
+    memcpy(text + total, payload + 1, n);
+    total += n;
+    text[total] = 0;
+    uart_print(payload + 1);
+    expected++;
+    deadline = time_ms() + 2500;
+    if (tag & 128) {
+        assembling = false;
+        lcd_show(text);
+        PRINT("\r\nComplete bytes=");
+        number(total);
+        stats();
+    }
+}
 
 int main(void) {
     init_board();
@@ -228,6 +285,8 @@ int main(void) {
         if (UCSR0A & (1 << RXC0)) {
             int c = UDR0;
             if (c == 'R' || c == 'r') {
+                if (assembling)
+                    incomplete();
                 reset_rx();
                 PRINT("Reset\r\n");
             } else if (c == '?')
@@ -243,10 +302,21 @@ int main(void) {
         failure = "length";
         byte_index = 0;
         int len = read_byte(true);
+        if (timed_out) {
+            timed_out = false;
+            incomplete();
+            continue;
+        }
         if (len < 0 && (UCSR0A & (1 << RXC0)))
             continue;
         if (receive(len)) {
             ok++;
+            if (len > MAX_BYTES) {
+                accept_block(len - 129);
+                continue;
+            }
+            if (assembling)
+                incomplete();
             PRINT("RX: ");
             uart_print(payload);
             PRINT(" corrected=");
@@ -258,6 +328,8 @@ int main(void) {
         } else if (overflow) {
             PRINT("OVERRUN");
         } else {
+            if (assembling)
+                incomplete();
             bad++;
             PRINT("BAD ");
             uart_print(failure);

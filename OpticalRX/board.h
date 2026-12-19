@@ -13,6 +13,8 @@
 #endif
 
 #define MAX_BYTES 128
+#define STREAM_MAX 1024
+#define CHUNK 64
 #define FRAME_MARKER 0xAAA6
 #define BYTE_MARKER 0xAAAC
 #define PREAMBLE_BITS 48
@@ -30,7 +32,7 @@ ISR(TIMER0_COMPA_vect) {
     ticks++;
 }
 
-static inline uint32_t time_ms(void) {
+static uint32_t time_ms(void) {
     uint32_t t;
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         t = ticks;
@@ -74,7 +76,7 @@ static void print_flash(const char *p) {
 
 #include "crc.h"
 
-static inline void number(uint32_t n) {
+static void number(uint32_t n) {
     char buf[11];
     uart_print(ultoa(n, buf, 10));
 }

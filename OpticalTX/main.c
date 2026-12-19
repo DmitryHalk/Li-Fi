@@ -17,17 +17,24 @@ static volatile uint8_t word_count;
 static volatile bool sending;
 static volatile uint8_t warmup, index_word, bit_no;
 
-static void prepare(const char *message, uint8_t len) {
-    uint16_t crc = crc16_update(0xffff, len);
-    words[0] = encode_byte(len);
+// 1..128 — обычная длина. 130..193 — поток с заголовком в первом байте.
+static void prepare(const char *message, uint8_t len, uint8_t tag, bool stream) {
+    uint8_t field = stream ? 129 + len : len;
+    uint16_t crc = crc16_update(0xffff, field);
+    words[0] = encode_byte(field);
+    uint8_t pos = 1;
+    if (stream) {
+        words[pos++] = encode_byte(tag);
+        crc = crc16_update(crc, tag);
+    }
     for (uint8_t i = 0; i < len; i++) {
         uint8_t b = message[i];
-        words[i + 1] = encode_byte(b);
+        words[pos++] = encode_byte(b);
         crc = crc16_update(crc, b);
     }
-    words[len + 1] = encode_byte(crc >> 8);
-    words[len + 2] = encode_byte(crc & 255);
-    word_count = len + 3;
+    words[pos++] = encode_byte(crc >> 8);
+    words[pos++] = encode_byte(crc & 255);
+    word_count = pos;
 }
 
 static void stop_output(void) {
@@ -113,7 +120,7 @@ static void stop_series(void) {
 
 static char saved[MAX_BYTES + 1] = INITIAL_TEXT;
 static void start_series(uint8_t count, uint16_t pause) {
-    prepare(saved, strlen(saved));
+    prepare(saved, strlen(saved), 0, false);
     sent = 0;
     limit = count;
     pause_ms = pause;
@@ -143,33 +150,108 @@ static void service_series(void) {
     }
 }
 
-static bool typing;
-static void handle_input(char c) {
-    static char line[MAX_BYTES + 1];
-    static uint8_t length;
-    if (typing) {
-        if (c == '\r' || c == '\n') {
-            typing = false;
-            if (length == 0 || length > MAX_BYTES) {
-                uart_print("Use 1..128 bytes. Previous text kept.\r\n");
-                return;
-            }
-            line[length] = 0;
-            memcpy(saved, line, length + 1);
-            start_series(1, PAUSE_MS);
-        } else if (length < MAX_BYTES)
-            line[length++] = c;
-        else
-            length = MAX_BYTES + 1;
+// UART быстрее оптического канала. Очередь принимает данные и во время
+// кодирования очередного блока. Строка хранится до конца передачи.
+static volatile uint8_t queue[64], in, out;
+static volatile bool lost;
+ISR(USART_RX_vect) {
+    uint8_t status = UCSR0A;
+    uint8_t c = UDR0;
+    uint8_t next = (in + 1) & 63;
+    if (next == out || (status & ((1 << DOR0) | (1 << FE0)))) {
+        lost = true;
         return;
     }
-    if (c == '>') {
+    queue[in] = c;
+    in = next;
+}
+
+static char line[STREAM_MAX + 1];
+static uint16_t length, used;
+static uint8_t sequence, session;
+static bool typing, stream, pending, last;
+static uint32_t ready_at;
+
+static void cancel(void) {
+    stop_series();
+    typing = stream = pending = false;
+}
+
+static void service_stream(void) {
+    if (sending)
+        return;
+    if (pending) {
+        pending = false;
+        if (last) {
+            stream = false;
+            PRINT("Stream sent. OFF\r\n");
+            return;
+        }
+        ready_at = time_ms() + 160;
+    }
+    if ((int32_t)(time_ms() - ready_at) < 0)
+        return;
+    uint16_t remaining = length - used;
+    if (typing && remaining <= CHUNK)
+        return;
+    // Не разрываем многобайтный символ между кадрами.
+    uint8_t n = remaining > CHUNK ? CHUNK : remaining;
+    while (n && n < remaining && (line[used + n] & 0xC0) == 0x80)
+        n--;
+    if (!n) {
+        cancel();
+        PRINT("Empty or invalid block\r\n");
+        return;
+    }
+    last = !typing && n == remaining;
+    // Бит 7 — конец, биты 6..5 — номер сеанса, 4..0 — номер блока.
+    uint8_t tag = (last ? 128 : 0) | (session << 5) | sequence++;
+    prepare(line + used, n, tag, true);
+    used += n;
+    pending = true;
+    start_frame();
+}
+
+static bool discard;
+static void handle_input(char c) {
+    bool end = c == '\r' || c == '\n';
+    if (discard) {
+        if (end)
+            discard = false;
+        return;
+    }
+    if (typing) {
+        if (end) {
+            typing = false;
+            if (!stream && length) {
+                memcpy(saved, line, length);
+                saved[length] = 0;
+                start_series(1, PAUSE_MS);
+            }
+        } else if (length < (stream ? STREAM_MAX : MAX_BYTES) && c) {
+            line[length++] = c;
+        } else {
+            cancel();
+            discard = true;
+            PRINT("Input rejected: max 128 or 1024 bytes\r\n");
+        }
+        return;
+    }
+    if (end)
+        return;
+    if (c == 'X' || c == 'x') {
+        cancel();
+        PRINT("OFF\r\n");
+    } else if (stream) {
+        discard = true;
+        PRINT("Busy. Wait for OFF\r\n");
+    } else if (c == '>' || c == '!') {
         stop_series();
-        length = 0;
         typing = true;
-    } else if (c == 'X' || c == 'x') {
-        stop_series();
-        uart_print("OFF\r\n");
+        stream = c == '!';
+        length = used = sequence = 0;
+        session = (session + 1) & 3;
+        ready_at = time_ms();
     } else if (!active) {
         switch (c) {
         case 'S':
@@ -197,12 +279,33 @@ int main(void) {
     DDRB |= (1 << LASER);
     PORTD |= (1 << BUTTON);
     init_board();
-    uart_print("TX D8 | 3000 bit/s | >text + Enter | S repeat X stop T 10 F 10 fast H 100\r\n");
+    UCSR0B |= (1 << RXCIE0);
+    PRINT("TX 3000 | >text 128 | !stream 1024 | S X T F H\r\n");
     while (1) {
-        if (UCSR0A & (1 << RXC0))
-            handle_input(UDR0);
-        if (!typing && button_clicked())
-            handle_input(active ? 'X' : 'S');
-        service_series();
+        if (lost) {
+            cancel();
+            ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+                out = in;
+                lost = false;
+            }
+            discard = true;
+            PRINT("UART error. Send blank line\r\n");
+        }
+        if (out != in) {
+            char c = queue[out];
+            out = (out + 1) & 63;
+            handle_input(c);
+        }
+        if (button_clicked()) {
+            if (stream || active) {
+                discard = typing;
+                cancel();
+            } else if (!typing)
+                start_series(0, PAUSE_MS);
+        }
+        if (stream)
+            service_stream();
+        else
+            service_series();
     }
 }
