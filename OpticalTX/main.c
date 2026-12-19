@@ -1,4 +1,5 @@
 #include "board.h"
+#include "hamming.h"
 #include <string.h>
 
 #define INITIAL_TEXT "Привет, ИТМО!"
@@ -13,10 +14,10 @@ static volatile bool sending;
 static volatile uint8_t warmup, index_word, bit_no;
 
 static void prepare(const char *message, uint8_t len) {
-    words[0] = len;
+    words[0] = encode_byte(len);
     for (uint8_t i = 0; i < len; i++) {
         uint8_t b = message[i];
-        words[i + 1] = b;
+        words[i + 1] = encode_byte(b);
     }
     word_count = len + 1;
 }
@@ -39,7 +40,7 @@ ISR(TIMER1_COMPA_vect) {
         light = (warmup & 1) == 0;
         warmup--;
     } else if (index_word < word_count) {
-        // 16 бит синхронизации, затем 8 бит данных.
+        // 16 бит синхронизации, затем 13 бит расширенного Хэмминга.
         uint16_t marker = index_word == 0 ? FRAME_MARKER : BYTE_MARKER;
         if (bit_no < MARKER_BITS)
             light = (marker >> (15 - bit_no)) & 1;

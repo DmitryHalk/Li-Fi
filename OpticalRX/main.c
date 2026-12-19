@@ -1,7 +1,9 @@
 #include "board.h"
+#include "hamming.h"
 #include <string.h>
 
 static char payload[MAX_BYTES + 1];
+static int corrected;
 static const char *failure;
 static uint8_t byte_index; // 0 — длина, далее данные кадра
 
@@ -170,7 +172,10 @@ static int read_byte(bool first) {
     }
     if (overflow)
         return -1;
-    return word;
+    int result = decode_word(word, &corrected);
+    if (result < 0)
+        failure = "hamming";
+    return result;
 }
 
 static bool receive(int field) {
@@ -216,6 +221,7 @@ int main(void) {
             tail = head;
             overflow = 0;
         }
+        corrected = 0;
         failure = "length";
         byte_index = 0;
         int len = read_byte(true);
@@ -225,6 +231,8 @@ int main(void) {
             ok++;
             PRINT("RX: ");
             uart_print(payload);
+            PRINT(" corrected=");
+            number(corrected);
         } else if (overflow) {
             PRINT("OVERRUN");
         } else {

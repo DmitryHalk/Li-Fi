@@ -16,7 +16,7 @@
 #define FRAME_MARKER 0xAAA6
 #define BYTE_MARKER 0xAAAC
 #define PREAMBLE_BITS 48
-#define WORD_BITS 8
+#define WORD_BITS 13
 #define MARKER_BITS 16
 
 // Timer1 работает на частоте 2 МГц. Один бит длится в среднем 333,33 мкс.
