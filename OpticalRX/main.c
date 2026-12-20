@@ -3,6 +3,9 @@
 #include "lcd.h"
 #include <string.h>
 
+#define MAX_SIGNAL_CHANGE 480  // Максимальное изменение сигнала
+#define SIGNAL_BOOST 15        // Коэффициент усиления изменения
+
 static char payload[MAX_BYTES + 1];
 static int corrected;
 static const char *failure;
@@ -69,11 +72,11 @@ static int next_sample(void) {
     uint8_t phase = pos & 1;
     int delta = v - previous[phase];
     previous[phase] = v;
-    if (delta > 480)
-        delta = 480;
-    if (delta < -480)
-        delta = -480;
-    int value = v + 15 * delta;
+    if (delta > MAX_SIGNAL_CHANGE)
+        delta = MAX_SIGNAL_CHANGE;
+    if (delta < -MAX_SIGNAL_CHANGE)
+        delta = -MAX_SIGNAL_CHANGE;
+    int value = v + SIGNAL_BOOST * delta;
     history[pos] = value;
     pos = (pos + 1) & 127;
     return value;
